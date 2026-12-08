@@ -1,0 +1,6 @@
+{
+  "name": "NIHONGO MASTER (日本語マスター)",
+  "description": "Platform pembelajaran bahasa Jepang lengkap untuk pengguna Indonesia dari nol hingga mahir dan persiapan JLPT N5–N1.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

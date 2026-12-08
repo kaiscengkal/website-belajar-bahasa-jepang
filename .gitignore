@@ -1,0 +1,47 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Environment variables
+.env
+.env.*
+!.env.example
+!.env.sample
+
+# Secrets and credentials
+*.pem
+*.key
+*.p12
+*.pfx
+service-account*.json
+firebase-adminsdk*.json
+credentials.json
+secrets/
+
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+build/
+
+# Vercel
+.vercel/
+
+# Logs
+*.log
+
+# Local database files
+*.sqlite
+*.sqlite3
+*.db
+
+# IDE and OS
+.vscode/
+.DS_Store
+Thumbs.db
