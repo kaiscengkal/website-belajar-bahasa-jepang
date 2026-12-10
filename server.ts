@@ -425,20 +425,24 @@ async function startServer() {
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
+} else {
+  const publicDir = path.resolve(process.cwd(), 'public');
+
+  if (!process.env.VERCEL) {
+    app.use(express.static(publicDir));
   }
+
+  app.get('*', (_req, res) => {
+    res.sendFile(path.join(publicDir, 'index.html'));
+  });
+}
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`NIHONGO MASTER server listening on http://0.0.0.0:${PORT}`);
   });
 }
 
-export { app };
+export default app;
 
 if (!process.env.VERCEL) {
   startServer().catch((err) => {
