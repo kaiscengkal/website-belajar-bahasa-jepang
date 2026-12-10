@@ -3,17 +3,13 @@ import { CheckCircle2, Search, Star, Volume2 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { speakJapanese } from '../lib/speech';
 import { KanjiItem } from '../types/app';
-import { useAuth } from '../context/AuthContext';
+import { useProgress } from '../context/ProgressContext';
 import { WritingCanvas } from './WritingCanvas';
 
-interface KanjiModuleViewProps {
-  onRequireAuth: () => void;
-}
-
-export function KanjiModuleView({ onRequireAuth }: KanjiModuleViewProps) {
-  const { firebaseUser, refreshProfile } = useAuth();
+export function KanjiModuleView() {
+  const { progress, updateKanji, toggleFavorite } = useProgress();
   const [list, setList] = useState<KanjiItem[]>([]);
-  const [selected, setSelected] = useState<KanjiItem | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
   const [levelFilter, setLevelFilter] = useState('ALL');
   const [maxStrokes, setMaxStrokes] = useState<number>(20);
   const [search, setSearch] = useState('');
@@ -23,9 +19,7 @@ export function KanjiModuleView({ onRequireAuth }: KanjiModuleViewProps) {
     try {
       const res = await apiRequest<{ kanji: KanjiItem[] }>('/api/kanji');
       setList(res.kanji);
-      setSelected((prev) =>
-        prev ? res.kanji.find((k) => k.id === prev.id) ?? res.kanji[0] ?? null : res.kanji[0] ?? null
-      );
+      setSelectedId((prev) => prev ?? res.kanji[0]?.id ?? null);
     } catch (err) {
       console.error(err);
     }
@@ -33,10 +27,31 @@ export function KanjiModuleView({ onRequireAuth }: KanjiModuleViewProps) {
 
   useEffect(() => {
     loadKanji();
-  }, [loadKanji, firebaseUser]);
+  }, [loadKanji]);
+
+  const enrichedList = useMemo(() => {
+    const progressById = new Map(progress.kanji.map((k) => [k.kanjiId, k]));
+    const favIds = new Set(
+      progress.favorites.filter((f) => f.itemType === 'kanji').map((f) => f.itemId)
+    );
+    return list.map((k) => {
+      const local = progressById.get(k.id);
+      return {
+        ...k,
+        status: local?.status ?? 'new',
+        practiceCount: local?.practiceCount ?? 0,
+        isFavorite: favIds.has(k.id),
+      };
+    });
+  }, [list, progress.kanji, progress.favorites]);
+
+  const selected = useMemo(
+    () => enrichedList.find((k) => k.id === selectedId) ?? enrichedList[0] ?? null,
+    [enrichedList, selectedId]
+  );
 
   const filtered = useMemo(() => {
-    return list.filter((k) => {
+    return enrichedList.filter((k) => {
       if (levelFilter !== 'ALL' && k.levelCode !== levelFilter) return false;
       if (k.strokeCount > maxStrokes) return false;
       if (search.trim()) {
@@ -50,33 +65,12 @@ export function KanjiModuleView({ onRequireAuth }: KanjiModuleViewProps) {
       }
       return true;
     });
-  }, [list, levelFilter, maxStrokes, search]);
+  }, [enrichedList, levelFilter, maxStrokes, search]);
 
   const handleMarkStatus = async (kanjiId: number, status: 'learning' | 'mastered') => {
-    if (!firebaseUser) {
-      onRequireAuth();
-      return;
-    }
     setSaving(true);
     try {
-      await apiRequest(`/api/kanji/${kanjiId}/progress`, {
-        method: 'POST',
-        body: { status },
-        requireToken: true,
-      });
-      setList((prev) =>
-        prev.map((k) =>
-          k.id === kanjiId
-            ? { ...k, status, practiceCount: (k.practiceCount ?? 0) + 1 }
-            : k
-        )
-      );
-      setSelected((prev) =>
-        prev && prev.id === kanjiId
-          ? { ...prev, status, practiceCount: (prev.practiceCount ?? 0) + 1 }
-          : prev
-      );
-      refreshProfile();
+      await updateKanji(kanjiId, status);
     } catch (err) {
       console.error(err);
     } finally {
@@ -85,21 +79,11 @@ export function KanjiModuleView({ onRequireAuth }: KanjiModuleViewProps) {
   };
 
   const handleToggleFav = async (kanjiId: number) => {
-    if (!firebaseUser) {
-      onRequireAuth();
-      return;
+    try {
+      await toggleFavorite('kanji', kanjiId);
+    } catch (err) {
+      console.error(err);
     }
-    const res = await apiRequest<{ isFavorite: boolean }>('/api/favorites/toggle', {
-      method: 'POST',
-      body: { itemType: 'kanji', itemId: kanjiId },
-      requireToken: true,
-    });
-    setList((prev) =>
-      prev.map((k) => (k.id === kanjiId ? { ...k, isFavorite: res.isFavorite } : k))
-    );
-    setSelected((prev) =>
-      prev && prev.id === kanjiId ? { ...prev, isFavorite: res.isFavorite } : prev
-    );
   };
 
   return (
@@ -169,7 +153,7 @@ export function KanjiModuleView({ onRequireAuth }: KanjiModuleViewProps) {
                 <button
                   key={k.id}
                   type="button"
-                  onClick={() => setSelected(k)}
+                  onClick={() => setSelectedId(k.id)}
                   className={`p-3.5 rounded-xl border text-center transition-colors cursor-pointer ${
                     isSelected
                       ? 'bg-[#1F2D45] border-[#1F2D45] text-white'

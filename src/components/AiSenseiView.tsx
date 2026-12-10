@@ -1,13 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Send, Sparkles, Volume2 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
-import { useAuth } from '../context/AuthContext';
+import { useProgress } from '../context/ProgressContext';
 import { LevelCode } from '../types/app';
 import { speakJapanese } from '../lib/speech';
-
-interface AiSenseiViewProps {
-  onRequireAuth: () => void;
-}
 
 type SenseiMode = 'grammar' | 'vocabulary' | 'compare' | 'translate' | 'conversation' | 'quiz';
 
@@ -20,44 +16,51 @@ const STARTER_PROMPTS: Array<{ mode: SenseiMode; label: string; prompt: string }
   {
     mode: 'compare',
     label: 'Bandingkan partikel は vs が',
-    prompt: 'Jelaskan perbedaan partikel は (wa) dan が (ga) untuk pemula N5 beserta 2 contoh kalimat kontras.',
+    prompt:
+      'Jelaskan perbedaan partikel は (wa) dan が (ga) untuk pemula N5 beserta 2 contoh kalimat kontras.',
   },
   {
     mode: 'grammar',
     label: 'Cara membentuk Te-form (て形)',
-    prompt: 'Bagaimana cara cepat menghafal perubahan kata kerja Golongan 1 ke bentuk て (Te-form) beserta pengecualiannya?',
+    prompt:
+      'Bagaimana cara cepat menghafal perubahan kata kerja Golongan 1 ke bentuk て (Te-form) beserta pengecualiannya?',
   },
   {
     mode: 'conversation',
     label: 'Latihan percakapan di kafe Tokyo',
-    prompt: 'Ayo simulasi percakapan memesan kopi dan kue di kafe Tokyo. Sensei mulai sebagai staf kafe dulu ya.',
+    prompt:
+      'Ayo simulasi percakapan memesan kopi dan kue di kafe Tokyo. Sensei mulai sebagai staf kafe dulu ya.',
   },
   {
     mode: 'translate',
     label: 'Terjemahkan & analisis kalimat',
-    prompt: 'Terjemahkan ke bahasa Jepang sopan dan jelaskan tiap partikelnya: "Setiap pagi saya naik kereta ke kantor."',
+    prompt:
+      'Terjemahkan ke bahasa Jepang sopan dan jelaskan tiap partikelnya: "Setiap pagi saya naik kereta ke kantor."',
   },
 ];
 
-export function AiSenseiView({ onRequireAuth }: AiSenseiViewProps) {
-  const { firebaseUser, aiSensei, refreshProfile } = useAuth();
+export function AiSenseiView() {
+  const { settings, recordPracticeBonus } = useProgress();
   const [mode, setMode] = useState<SenseiMode>('grammar');
-  const [levelCode, setLevelCode] = useState<LevelCode>('N5');
+  const [levelCode, setLevelCode] = useState<LevelCode>(settings.currentLevelCode);
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [sending, setSending] = useState(false);
-  const [quota, setQuota] = useState({ used: aiSensei.used, limit: aiSensei.limit });
+  const [loadingStatus, setLoadingStatus] = useState(true);
+  const [status, setStatus] = useState({ configured: true, used: 0, limit: 25 });
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    apiRequest<{ configured: boolean; used: number; limit: number }>('/api/ai-sensei/status')
+      .then((res) => setStatus(res))
+      .catch(() => {})
+      .finally(() => setLoadingStatus(false));
+  }, []);
 
   const sendMessage = async (textOverride?: string, modeOverride?: SenseiMode) => {
     const content = (textOverride ?? input).trim();
     const targetMode = modeOverride ?? mode;
     if (!content || sending) return;
-
-    if (!firebaseUser) {
-      onRequireAuth();
-      return;
-    }
 
     setError(null);
     const nextHistory = [...messages, { role: 'user' as const, text: content }];
@@ -77,12 +80,11 @@ export function AiSenseiView({ onRequireAuth }: AiSenseiViewProps) {
           levelCode,
           history: messages.slice(-6),
         },
-        requireToken: true,
       });
 
       setMessages([...nextHistory, { role: 'model', text: res.reply }]);
-      setQuota(res.quota);
-      refreshProfile();
+      setStatus((prev) => ({ ...prev, used: res.quota.used, limit: res.quota.limit }));
+      recordPracticeBonus(2, 5).catch(() => {});
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal menghubungi AI Japanese Sensei.');
     } finally {
@@ -101,33 +103,17 @@ export function AiSenseiView({ onRequireAuth }: AiSenseiViewProps) {
             AI Japanese Sensei (AI先生)
           </h1>
         </div>
-        {firebaseUser && (
+        {!loadingStatus && status.configured && (
           <p className="text-xs text-[#5A606D] tabular-nums">
-            Kuota harian: <strong className="text-[#171A21]">{quota.used}</strong> / {quota.limit}{' '}
+            Kuota harian: <strong className="text-[#171A21]">{status.used}</strong> / {status.limit}{' '}
             pertanyaan
           </p>
         )}
       </div>
 
-      {!firebaseUser ? (
-        <div className="bg-white border border-[#E5E5E0] rounded-2xl p-7 space-y-4">
-          <h2 className="text-lg font-bold text-[#171A21]">
-            Masuk untuk Berkonsultasi dengan AI Japanese Sensei
-          </h2>
-          <p className="text-sm text-[#5A606D] leading-relaxed">
-            AI Sensei membantu menjelaskan tata bahasa, membandingkan partikel mirip, mengoreksi
-            kalimat latihan, hingga simulasi percakapan harian dengan batas pemakaian harian yang
-            terkendali di server.
-          </p>
-          <button
-            type="button"
-            onClick={onRequireAuth}
-            className="px-5 py-2.5 rounded-xl bg-[#C82333] hover:bg-[#A91C2A] text-white text-sm font-semibold cursor-pointer"
-          >
-            Masuk dengan Google
-          </button>
-        </div>
-      ) : !aiSensei.configured ? (
+      {loadingStatus ? (
+        <div className="h-72 bg-white border border-[#E5E5E0] rounded-2xl animate-pulse" />
+      ) : !status.configured ? (
         <div className="bg-white border border-[#FDE68A] rounded-2xl p-6 text-sm text-[#92400E]">
           <p className="font-bold">Status AI Sensei: Belum Aktif</p>
           <p className="mt-1">

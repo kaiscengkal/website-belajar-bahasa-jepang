@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -10,20 +10,18 @@ import {
 import { apiRequest } from '../lib/api';
 import { speakJapanese } from '../lib/speech';
 import { CurriculumLevel, LessonDetail, LevelCode } from '../types/app';
-import { useAuth } from '../context/AuthContext';
+import { useProgress } from '../context/ProgressContext';
 
 interface CurriculumViewProps {
   initialLessonSlug?: string | null;
   onClearInitialSlug?: () => void;
-  onRequireAuth: () => void;
 }
 
 export function CurriculumView({
   initialLessonSlug,
   onClearInitialSlug,
-  onRequireAuth,
 }: CurriculumViewProps) {
-  const { firebaseUser, refreshProfile } = useAuth();
+  const { progress, completeLesson } = useProgress();
   const [levels, setLevels] = useState<CurriculumLevel[]>([]);
   const [selectedLevel, setSelectedLevel] = useState<LevelCode | 'ALL'>('ALL');
   const [activeLesson, setActiveLesson] = useState<LessonDetail | null>(null);
@@ -64,7 +62,7 @@ export function CurriculumView({
 
   useEffect(() => {
     loadCurriculum();
-  }, [loadCurriculum, firebaseUser]);
+  }, [loadCurriculum]);
 
   useEffect(() => {
     if (initialLessonSlug) {
@@ -73,31 +71,44 @@ export function CurriculumView({
     }
   }, [initialLessonSlug, openLesson, onClearInitialSlug]);
 
+  const completedLessonIds = useMemo(
+    () =>
+      new Set(
+        progress.lessons.filter((l) => l.status === 'completed').map((l) => l.lessonId)
+      ),
+    [progress.lessons]
+  );
+
+  const mergedLevels = useMemo(
+    () =>
+      levels.map((lvl) => {
+        const mergedLessons = lvl.lessons.map((les) => ({
+          ...les,
+          status: completedLessonIds.has(les.id) ? ('completed' as const) : ('not_started' as const),
+        }));
+        const completedCount = mergedLessons.filter((l) => l.status === 'completed').length;
+        return {
+          ...lvl,
+          lessons: mergedLessons,
+          completedCount,
+        };
+      }),
+    [levels, completedLessonIds]
+  );
+
   const handleMarkCompleted = async () => {
     if (!activeLesson) return;
-    if (!firebaseUser) {
-      onRequireAuth();
-      return;
-    }
     setCompleting(true);
     setStatusMessage(null);
     try {
-      const res = await apiRequest<{
-        completed: boolean;
-        alreadyCompleted: boolean;
-        xpAwarded: number;
-      }>(`/api/lessons/${activeLesson.id}/complete`, {
-        method: 'POST',
-        requireToken: true,
-      });
-      await Promise.all([
-        openLesson(activeLesson.slug),
-        loadCurriculum(),
-        refreshProfile(),
-      ]);
+      const res = await completeLesson(
+        activeLesson.id,
+        activeLesson.slug,
+        activeLesson.xpReward
+      );
       setStatusMessage(
         res.alreadyCompleted
-          ? 'Bab ini sudah tercatat selesai di akun Anda.'
+          ? 'Bab ini sudah tercatat selesai di progres lokal Anda.'
           : `Bab selesai ditandai! Anda memperoleh +${res.xpAwarded} XP.`
       );
     } catch (err) {
@@ -119,7 +130,7 @@ export function CurriculumView({
 
   // Full 17-Part Lesson Reader View
   if (activeLesson) {
-    const isCompleted = activeLesson.progress?.status === 'completed';
+    const isCompleted = completedLessonIds.has(activeLesson.id);
 
     return (
       <div className="space-y-8 max-w-4xl">
@@ -418,7 +429,7 @@ export function CurriculumView({
             </h3>
             <p className="text-xs text-[#5A606D] mt-0.5">
               {statusMessage ||
-                'Tandai selesai untuk mencatat progres ke database dan mengklaim XP bab.'}
+                'Tandai selesai untuk menyimpan progres bab secara otomatis di browser dan mengklaim XP.'}
             </p>
           </div>
           <button
@@ -448,8 +459,8 @@ export function CurriculumView({
   // Curriculum Directory View
   const filteredLevels =
     selectedLevel === 'ALL'
-      ? levels
-      : levels.filter((lvl) => lvl.code === selectedLevel);
+      ? mergedLevels
+      : mergedLevels.filter((lvl) => lvl.code === selectedLevel);
 
   return (
     <div className="space-y-8">

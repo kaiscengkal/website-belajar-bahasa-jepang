@@ -16,6 +16,7 @@ import {
   stopJapaneseAudio,
 } from '../lib/speech';
 import { ListeningItem, ReadingItem } from '../types/app';
+import { useProgress } from '../context/ProgressContext';
 
 const SPEAKING_SCENARIOS = [
   {
@@ -87,6 +88,7 @@ const WRITING_DRILLS = [
 ];
 
 export function SkillsView() {
+  const { settings, updateSettings, recordPracticeBonus } = useProgress();
   const [skillTab, setSkillTab] = useState<'listening' | 'reading' | 'speaking' | 'writing'>(
     'listening'
   );
@@ -94,7 +96,6 @@ export function SkillsView() {
   // Listening state
   const [listeningItems, setListeningItems] = useState<ListeningItem[]>([]);
   const [activeListen, setActiveListen] = useState<ListeningItem | null>(null);
-  const [speechRate, setSpeechRate] = useState(0.95);
   const [isPlaying, setIsPlaying] = useState(false);
   const [showListenTranscript, setShowListenTranscript] = useState(false);
   const [showListenTranslation, setShowListenTranslation] = useState(false);
@@ -104,10 +105,12 @@ export function SkillsView() {
   // Reading state
   const [readingItems, setReadingItems] = useState<ReadingItem[]>([]);
   const [activeReading, setActiveReading] = useState<ReadingItem | null>(null);
-  const [showFurigana, setShowFurigana] = useState(true);
   const [showReadTranslation, setShowReadTranslation] = useState(false);
   const [readAnswers, setReadAnswers] = useState<Record<number, number>>({});
   const [readChecked, setReadChecked] = useState(false);
+
+  const speechRate = settings.speechRate;
+  const showFurigana = settings.showFurigana;
 
   // Speaking state
   const [activeScenarioIdx, setActiveScenarioIdx] = useState(0);
@@ -285,7 +288,7 @@ export function SkillsView() {
                         <button
                           key={rate}
                           type="button"
-                          onClick={() => setSpeechRate(rate)}
+                          onClick={() => updateSettings({ speechRate: rate })}
                           className={`px-2.5 py-1 rounded-md border font-mono cursor-pointer ${
                             speechRate === rate
                               ? 'bg-[#171A21] text-white border-[#171A21]'
@@ -351,7 +354,12 @@ export function SkillsView() {
                 <div className="flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
-                    onClick={() => setListenChecked(true)}
+                    onClick={() => {
+                      if (!listenChecked) {
+                        setListenChecked(true);
+                        recordPracticeBonus(3, 10).catch(() => {});
+                      }
+                    }}
                     className="px-4 py-2 rounded-lg bg-[#1F2D45] text-white text-xs font-semibold cursor-pointer"
                   >
                     Periksa Jawaban
@@ -455,7 +463,7 @@ export function SkillsView() {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setShowFurigana((v) => !v)}
+                    onClick={() => updateSettings({ showFurigana: !showFurigana })}
                     className="px-3 py-1.5 rounded-lg border border-[#DCDCD5] text-xs font-semibold text-[#171A21] cursor-pointer"
                   >
                     Furigana: {showFurigana ? 'Aktif' : 'Nonaktif'}
@@ -555,7 +563,12 @@ export function SkillsView() {
                 ))}
                 <button
                   type="button"
-                  onClick={() => setReadChecked(true)}
+                  onClick={() => {
+                    if (!readChecked) {
+                      setReadChecked(true);
+                      recordPracticeBonus(3, 10).catch(() => {});
+                    }
+                  }}
                   className="px-4 py-2 rounded-lg bg-[#1F2D45] text-white text-xs font-semibold cursor-pointer"
                 >
                   Periksa Jawaban Bacaan
@@ -763,7 +776,12 @@ export function SkillsView() {
           <div className="flex items-center justify-between pt-2">
             <button
               type="button"
-              onClick={() => setDrillChecked(true)}
+              onClick={() => {
+                if (!drillChecked && builtSentence === currentDrill.expected) {
+                  recordPracticeBonus(2, 8).catch(() => {});
+                }
+                setDrillChecked(true);
+              }}
               disabled={chosenTokens.length === 0}
               className="px-5 py-2.5 rounded-xl bg-[#C82333] disabled:opacity-40 text-white text-xs font-semibold cursor-pointer"
             >

@@ -10,8 +10,10 @@ import {
 } from '../data/kanaData';
 import { speakJapanese } from '../lib/speech';
 import { WritingCanvas } from './WritingCanvas';
+import { useProgress } from '../context/ProgressContext';
 
 export function KanaModuleView() {
+  const { recordPracticeBonus } = useProgress();
   const [script, setScript] = useState<'hiragana' | 'katakana'>('hiragana');
   const [mode, setMode] = useState<'table' | 'quiz' | 'writing'>('table');
   const [groupTab, setGroupTab] = useState<'basic' | 'dakuten' | 'yoon'>('basic');
@@ -22,6 +24,7 @@ export function KanaModuleView() {
   const [quizIdx, setQuizIdx] = useState(0);
   const [quizChoice, setQuizChoice] = useState<string | null>(null);
   const [quizScore, setQuizScore] = useState({ correct: 0, total: 0 });
+  const [sessionBonusAwarded, setSessionBonusAwarded] = useState(false);
 
   const currentChars = useMemo(() => {
     if (script === 'hiragana') {
@@ -52,6 +55,7 @@ export function KanaModuleView() {
     setQuizIdx(0);
     setQuizChoice(null);
     setQuizScore({ correct: 0, total: 0 });
+    setSessionBonusAwarded(false);
   };
 
   const activeQuizChar = quizPool[quizIdx] ?? HIRAGANA_BASIC[0];
@@ -74,6 +78,10 @@ export function KanaModuleView() {
       total: s.total + 1,
     }));
     speakJapanese(activeQuizChar.char);
+    if (quizIdx + 1 === quizPool.length && !sessionBonusAwarded) {
+      setSessionBonusAwarded(true);
+      recordPracticeBonus(3, 15).catch(() => {});
+    }
   };
 
   return (
@@ -434,14 +442,19 @@ export function KanaModuleView() {
                   Soal Berikutnya
                 </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => startQuiz(script)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#C82333] text-white text-xs font-semibold cursor-pointer"
-                >
-                  <Shuffle className="w-3.5 h-3.5" />
-                  <span>Acak Sesi Baru</span>
-                </button>
+                <div className="flex items-center gap-3">
+                  <span className="text-xs font-mono font-semibold text-[#059669]">
+                    +15 XP tersimpan
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => startQuiz(script)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#C82333] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <Shuffle className="w-3.5 h-3.5" />
+                    <span>Acak Sesi Baru</span>
+                  </button>
+                </div>
               )}
             </div>
           )}

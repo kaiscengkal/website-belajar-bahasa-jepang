@@ -9,19 +9,16 @@ import {
 import { apiRequest } from '../lib/api';
 import { speakJapanese } from '../lib/speech';
 import { VocabularyItem } from '../types/app';
-import { useAuth } from '../context/AuthContext';
+import { useProgress } from '../context/ProgressContext';
 
-interface VocabularyFlashcardViewProps {
-  onRequireAuth: () => void;
-}
-
-export function VocabularyFlashcardView({ onRequireAuth }: VocabularyFlashcardViewProps) {
-  const { firebaseUser, refreshProfile } = useAuth();
+export function VocabularyFlashcardView() {
+  const { progress, reviewVocabulary, toggleFavorite } = useProgress();
   const [items, setItems] = useState<VocabularyItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [mode, setMode] = useState<'flashcard' | 'dictionary'>('flashcard');
   const [levelFilter, setLevelFilter] = useState('ALL');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
+  const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [search, setSearch] = useState('');
   const [cardIndex, setCardIndex] = useState(0);
   const [flipped, setFlipped] = useState(false);
@@ -42,17 +39,43 @@ export function VocabularyFlashcardView({ onRequireAuth }: VocabularyFlashcardVi
 
   useEffect(() => {
     loadVocab();
-  }, [loadVocab, firebaseUser]);
+  }, [loadVocab]);
+
+  const enrichedItems = useMemo(() => {
+    const progressById = new Map(progress.vocabularies.map((v) => [v.vocabularyId, v]));
+    const favIds = new Set(
+      progress.favorites
+        .filter((f) => f.itemType === 'vocabulary')
+        .map((f) => f.itemId)
+    );
+    return items.map((v) => {
+      const local = progressById.get(v.id);
+      return {
+        ...v,
+        isFavorite: favIds.has(v.id),
+        progress: local
+          ? {
+              status: local.status,
+              easeFactor: local.easeFactor,
+              intervalDays: local.intervalDays,
+              repetitions: local.repetitions,
+              nextReviewAt: local.nextReviewAt,
+            }
+          : null,
+      };
+    });
+  }, [items, progress.vocabularies, progress.favorites]);
 
   const categories = useMemo(() => {
-    const set = new Set(items.map((i) => i.category));
+    const set = new Set(enrichedItems.map((i) => i.category));
     return ['ALL', ...Array.from(set).sort()];
-  }, [items]);
+  }, [enrichedItems]);
 
   const filtered = useMemo(() => {
-    return items.filter((v) => {
+    return enrichedItems.filter((v) => {
       if (levelFilter !== 'ALL' && v.levelCode !== levelFilter) return false;
       if (categoryFilter !== 'ALL' && v.category !== categoryFilter) return false;
+      if (onlyFavorites && !v.isFavorite) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
         return (
@@ -64,12 +87,12 @@ export function VocabularyFlashcardView({ onRequireAuth }: VocabularyFlashcardVi
       }
       return true;
     });
-  }, [items, levelFilter, categoryFilter, search]);
+  }, [enrichedItems, levelFilter, categoryFilter, onlyFavorites, search]);
 
   useEffect(() => {
     setCardIndex(0);
     setFlipped(false);
-  }, [levelFilter, categoryFilter, search]);
+  }, [levelFilter, categoryFilter, onlyFavorites, search]);
 
   const activeCard = filtered[cardIndex] ?? null;
 
@@ -88,42 +111,15 @@ export function VocabularyFlashcardView({ onRequireAuth }: VocabularyFlashcardVi
 
   const handleReviewSm2 = async (quality: number, label: string) => {
     if (!activeCard) return;
-    if (!firebaseUser) {
-      onRequireAuth();
-      return;
-    }
     setSubmittingReview(true);
     setFeedback(null);
     try {
-      const res = await apiRequest<{
-        progress: { intervalDays: number; status: string; easeFactor: number };
-      }>(`/api/vocabularies/${activeCard.id}/review`, {
-        method: 'POST',
-        body: { quality },
-        requireToken: true,
-      });
-
-      setItems((prev) =>
-        prev.map((item) =>
-          item.id === activeCard.id
-            ? {
-                ...item,
-                progress: {
-                  ...item.progress!,
-                  status: res.progress.status,
-                  intervalDays: res.progress.intervalDays,
-                  easeFactor: res.progress.easeFactor,
-                },
-              }
-            : item
-        )
-      );
+      const saved = await reviewVocabulary(activeCard.id, quality);
       setFeedback(
-        `Dinilai "${label}" · Jadwal ulas berikutnya dalam ${res.progress.intervalDays} hari (EF ${res.progress.easeFactor}).`
+        `Dinilai "${label}" · Jadwal ulas berikutnya dalam ${saved.intervalDays} hari (EF ${saved.easeFactor}).`
       );
       setFlipped(false);
       setCardIndex((idx) => (filtered.length > 0 ? (idx + 1) % filtered.length : 0));
-      refreshProfile();
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Gagal menyimpan review.');
     } finally {
@@ -132,25 +128,14 @@ export function VocabularyFlashcardView({ onRequireAuth }: VocabularyFlashcardVi
   };
 
   const handleToggleFavorite = async (vocabId: number) => {
-    if (!firebaseUser) {
-      onRequireAuth();
-      return;
-    }
     try {
-      const res = await apiRequest<{ isFavorite: boolean }>('/api/favorites/toggle', {
-        method: 'POST',
-        body: { itemType: 'vocabulary', itemId: vocabId },
-        requireToken: true,
-      });
-      setItems((prev) =>
-        prev.map((v) => (v.id === vocabId ? { ...v, isFavorite: res.isFavorite } : v))
-      );
+      await toggleFavorite('vocabulary', vocabId);
     } catch (err) {
       console.error(err);
     }
   };
 
-  const masteredCount = items.filter((i) => i.progress?.status === 'mastered').length;
+  const masteredCount = enrichedItems.filter((i) => i.progress?.status === 'mastered').length;
 
   return (
     <div className="space-y-6">
@@ -226,6 +211,19 @@ export function VocabularyFlashcardView({ onRequireAuth }: VocabularyFlashcardVi
               </option>
             ))}
           </select>
+
+          <button
+            type="button"
+            onClick={() => setOnlyFavorites((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+              onlyFavorites
+                ? 'bg-[#C82333] border-[#C82333] text-white'
+                : 'bg-white border-[#E5E5E0] text-[#171A21] hover:bg-[#F3F3EF]'
+            }`}
+          >
+            <Star className={`w-3.5 h-3.5 ${onlyFavorites ? 'fill-white' : ''}`} />
+            <span>Favorit</span>
+          </button>
 
           <button
             type="button"

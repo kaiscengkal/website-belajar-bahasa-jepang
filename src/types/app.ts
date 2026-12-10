@@ -9,8 +9,7 @@ export type WorkspaceTab =
   | 'grammar'
   | 'practice'
   | 'skills'
-  | 'sensei'
-  | 'admin';
+  | 'sensei';
 
 export interface UserProfile {
   id: number;

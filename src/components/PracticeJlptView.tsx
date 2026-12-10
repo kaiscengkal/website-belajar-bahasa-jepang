@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
@@ -8,13 +8,10 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { JlptExamItem, QuizQuestion } from '../types/app';
-import { useAuth } from '../context/AuthContext';
-
-interface PracticeJlptViewProps {
-  onRequireAuth: () => void;
-}
+import { useProgress } from '../context/ProgressContext';
 
 interface GradedResult {
+  totalQuestions: number;
   scorePercent: number;
   correctCount: number;
   wrongCount: number;
@@ -32,22 +29,12 @@ interface GradedResult {
   }>;
 }
 
-export function PracticeJlptView({ onRequireAuth }: PracticeJlptViewProps) {
-  const { firebaseUser, refreshProfile } = useAuth();
+export function PracticeJlptView() {
+  const { progress, saveQuizAttempt } = useProgress();
   const [tab, setTab] = useState<'practice' | 'jlpt'>('practice');
   const [levelFilter, setLevelFilter] = useState('ALL');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [exams, setExams] = useState<JlptExamItem[]>([]);
-  const [examHistory, setExamHistory] = useState<
-    Array<{
-      id: number;
-      levelCode: string;
-      scorePercent: number;
-      correctCount: number;
-      totalQuestions: number;
-      createdAt: string;
-    }>
-  >([]);
 
   // Active session state
   const [sessionActive, setSessionActive] = useState(false);
@@ -65,19 +52,8 @@ export function PracticeJlptView({ onRequireAuth }: PracticeJlptViewProps) {
 
   const loadExams = useCallback(async () => {
     try {
-      const res = await apiRequest<{
-        exams: JlptExamItem[];
-        history: Array<{
-          id: number;
-          levelCode: string;
-          scorePercent: number;
-          correctCount: number;
-          totalQuestions: number;
-          createdAt: string;
-        }>;
-      }>('/api/jlpt/exams');
+      const res = await apiRequest<{ exams: JlptExamItem[] }>('/api/jlpt/exams');
       setExams(res.exams);
-      setExamHistory(res.history);
     } catch (err) {
       console.error(err);
     }
@@ -85,7 +61,12 @@ export function PracticeJlptView({ onRequireAuth }: PracticeJlptViewProps) {
 
   useEffect(() => {
     loadExams();
-  }, [loadExams, firebaseUser]);
+  }, [loadExams]);
+
+  const examHistory = useMemo(
+    () => progress.quizAttempts.filter((a) => a.examId !== null),
+    [progress.quizAttempts]
+  );
 
   // Countdown timer for JLPT simulation
   useEffect(() => {
@@ -131,17 +112,14 @@ export function PracticeJlptView({ onRequireAuth }: PracticeJlptViewProps) {
   };
 
   const handleSubmitSession = async () => {
-    if (!firebaseUser) {
-      setConfirmOpen(false);
-      onRequireAuth();
-      return;
-    }
     setSubmitting(true);
     setError(null);
     try {
+      const levelCode = activeExam ? activeExam.levelCode : levelFilter;
+      const category = activeExam ? 'JLPT Simulasi' : categoryFilter;
       const payload = {
-        levelCode: activeExam ? activeExam.levelCode : levelFilter,
-        category: activeExam ? 'JLPT Simulasi' : categoryFilter,
+        levelCode,
+        category,
         examId: activeExam?.id ?? null,
         durationSeconds: elapsedSeconds,
         answers: questions.map((q) => ({
@@ -152,11 +130,19 @@ export function PracticeJlptView({ onRequireAuth }: PracticeJlptViewProps) {
       const graded = await apiRequest<GradedResult>('/api/quiz/submit', {
         method: 'POST',
         body: payload,
-        requireToken: true,
+      });
+      await saveQuizAttempt({
+        examId: activeExam?.id ?? null,
+        levelCode,
+        category,
+        totalQuestions: graded.totalQuestions ?? questions.length,
+        correctCount: graded.correctCount,
+        scorePercent: graded.scorePercent,
+        xpEarned: graded.xpEarned,
+        durationSeconds: elapsedSeconds,
       });
       setResult(graded);
       setConfirmOpen(false);
-      await Promise.all([loadExams(), refreshProfile()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal menilai hasil latihan.');
     } finally {
@@ -439,8 +425,8 @@ export function PracticeJlptView({ onRequireAuth }: PracticeJlptViewProps) {
               <p className="text-sm text-[#5A606D] leading-relaxed">
                 Anda telah menjawab <strong className="text-[#171A21]">{answeredCount}</strong>{' '}
                 dari <strong className="text-[#171A21]">{questions.length}</strong> soal. Setelah
-                dikirim, jawaban akan dinilai otomatis oleh server dan riwayatnya disimpan ke akun
-                Anda.
+                dikirim, jawaban akan dinilai otomatis dan riwayatnya disimpan ke progres lokal
+                browser Anda.
               </p>
               <div className="flex items-center justify-end gap-2.5 pt-2">
                 <button
@@ -605,9 +591,9 @@ export function PracticeJlptView({ onRequireAuth }: PracticeJlptViewProps) {
                 Riwayat Simulasi JLPT Anda
               </h3>
               <div className="divide-y divide-[#EFEFE9]">
-                {examHistory.map((h) => (
+                {examHistory.map((h, idx) => (
                   <div
-                    key={h.id}
+                    key={h.id ?? `${h.createdAt}-${idx}`}
                     className="py-3 flex items-center justify-between text-sm tabular-nums"
                   >
                     <div>

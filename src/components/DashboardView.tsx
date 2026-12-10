@@ -1,107 +1,260 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Award,
   BookOpen,
+  CheckCircle2,
+  Download,
   Flame,
   GraduationCap,
+  HardDrive,
   Layers,
   Sparkles,
   Target,
+  Upload,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
-import { DashboardPayload, LevelCode, WorkspaceTab } from '../types/app';
-import { useAuth } from '../context/AuthContext';
+import { CurriculumLevel, LevelCode, PublicStats, WorkspaceTab } from '../types/app';
+import { useProgress } from '../context/ProgressContext';
+import {
+  ACHIEVEMENT_CATALOG,
+  getTodayDateStr,
+  ProgressBackupFile,
+  validateBackupPayload,
+} from '../lib/indexedDb';
 
 interface DashboardViewProps {
   onNavigate: (tab: WorkspaceTab, lessonSlug?: string) => void;
-  onRequireAuth: () => void;
 }
 
 const LEVELS: LevelCode[] = ['L0', 'N5', 'N4', 'N3', 'N2', 'N1'];
 
-export function DashboardView({ onNavigate, onRequireAuth }: DashboardViewProps) {
-  const { firebaseUser, refreshProfile } = useAuth();
-  const [data, setData] = useState<DashboardPayload | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [savingGoal, setSavingGoal] = useState(false);
+function formatLocalDateKey(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
-  const loadDashboard = useCallback(async () => {
-    if (!firebaseUser) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      const payload = await apiRequest<DashboardPayload>('/api/dashboard', {
-        requireToken: true,
-      });
-      setData(payload);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal memuat dashboard.');
-    } finally {
-      setLoading(false);
-    }
-  }, [firebaseUser]);
+export function DashboardView({ onNavigate }: DashboardViewProps) {
+  const { ready, settings, progress, updateSettings, exportBackupJson, restoreBackupJson } =
+    useProgress();
+
+  const [levels, setLevels] = useState<CurriculumLevel[]>([]);
+  const [publicStats, setPublicStats] = useState<PublicStats | null>(null);
+  const [loadingCatalog, setLoadingCatalog] = useState(true);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+
+  // Local profile name editor
+  const [nameInput, setNameInput] = useState(settings.displayName);
+  const [nameSavedNotice, setNameSavedNotice] = useState(false);
+
+  // Backup & Restore state
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [backupNotice, setBackupNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [pendingRestore, setPendingRestore] = useState<{
+    rawText: string;
+    preview: ProgressBackupFile;
+    fileName: string;
+  } | null>(null);
+  const [restoring, setRestoring] = useState(false);
 
   useEffect(() => {
-    loadDashboard();
-  }, [loadDashboard]);
+    setNameInput(settings.displayName);
+  }, [settings.displayName]);
 
-  const handleUpdateSettings = async (patch: {
-    currentLevelCode?: LevelCode;
-    dailyGoalMinutes?: number;
-  }) => {
-    setSavingGoal(true);
+  const loadCatalog = useCallback(async () => {
+    setLoadingCatalog(true);
+    setCatalogError(null);
     try {
-      await apiRequest('/api/me', {
-        method: 'PATCH',
-        body: patch,
-        requireToken: true,
-      });
-      await Promise.all([loadDashboard(), refreshProfile()]);
+      const [currRes, statsRes] = await Promise.all([
+        apiRequest<{ levels: CurriculumLevel[] }>('/api/curriculum'),
+        apiRequest<PublicStats>('/api/public/stats'),
+      ]);
+      setLevels(currRes.levels);
+      setPublicStats(statsRes);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan.');
+      setCatalogError(err instanceof Error ? err.message : 'Gagal memuat katalog kurikulum.');
     } finally {
-      setSavingGoal(false);
+      setLoadingCatalog(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadCatalog();
+  }, [loadCatalog]);
+
+  const computed = useMemo(() => {
+    const completedLessonIds = new Set(
+      progress.lessons.filter((l) => l.status === 'completed').map((l) => l.lessonId)
+    );
+    const allLessons = levels.flatMap((lvl) =>
+      lvl.lessons.map((les) => ({
+        ...les,
+        levelCode: lvl.code,
+      }))
+    );
+
+    const totalLessonsCount = allLessons.length || publicStats?.lessons || 0;
+    const completedLessonsCount = completedLessonIds.size;
+    const overallPercent =
+      totalLessonsCount > 0
+        ? Math.min(100, Math.round((completedLessonsCount / totalLessonsCount) * 100))
+        : 0;
+
+    // Prefer next uncompleted lesson in user's selected focus level, otherwise first uncompleted lesson overall
+    const nextInFocus = allLessons.find(
+      (les) => les.levelCode === settings.currentLevelCode && !completedLessonIds.has(les.id)
+    );
+    const nextAny = allLessons.find((les) => !completedLessonIds.has(les.id));
+    const nextRecommended = nextInFocus ?? nextAny ?? allLessons[0] ?? null;
+
+    const masteredVocabCount = progress.vocabularies.filter((v) => v.status === 'mastered').length;
+    const studiedKanjiCount = progress.kanji.length;
+    const quizCount = progress.quizAttempts.length;
+    const avgQuizScore =
+      quizCount > 0
+        ? Math.round(
+            progress.quizAttempts.reduce((sum, a) => sum + a.scorePercent, 0) / quizCount
+          )
+        : 0;
+
+    const todayKey = getTodayDateStr();
+    const todayActivity = progress.dailyActivity.find((d) => d.activityDate === todayKey) ?? {
+      activityDate: todayKey,
+      xpEarned: 0,
+      lessonsCompleted: 0,
+      cardsReviewed: 0,
+      quizzesCompleted: 0,
+      minutesStudied: 0,
+    };
+
+    const activityByDate = new Map(progress.dailyActivity.map((a) => [a.activityDate, a]));
+    const last28Days = Array.from({ length: 28 }, (_, idx) => {
+      const d = new Date();
+      d.setDate(d.getDate() - (27 - idx));
+      const key = formatLocalDateKey(d);
+      return {
+        date: key,
+        xp: activityByDate.get(key)?.xpEarned ?? 0,
+        minutes: activityByDate.get(key)?.minutesStudied ?? 0,
+      };
+    });
+
+    const unlockedMap = new Map(progress.achievements.map((a) => [a.code, a.unlockedAt]));
+    const achievements = ACHIEVEMENT_CATALOG.map((ach) => ({
+      ...ach,
+      unlocked: unlockedMap.has(ach.code),
+      unlockedAt: unlockedMap.get(ach.code) ?? null,
+    }));
+
+    return {
+      totalLessonsCount,
+      completedLessonsCount,
+      overallPercent,
+      nextRecommended,
+      masteredVocabCount,
+      studiedKanjiCount,
+      totalVocabCount: publicStats?.vocabularies ?? 0,
+      totalKanjiCount: publicStats?.kanji ?? 0,
+      quizCount,
+      avgQuizScore,
+      todayActivity,
+      last28Days,
+      achievements,
+      favoritesCount: progress.favorites.length,
+    };
+  }, [levels, publicStats, progress, settings.currentLevelCode]);
+
+  const handleSaveDisplayName = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = nameInput.trim();
+    if (!clean) return;
+    updateSettings({ displayName: clean });
+    setNameSavedNotice(true);
+    window.setTimeout(() => setNameSavedNotice(false), 2200);
+  };
+
+  const handleDownloadBackup = () => {
+    setBackupNotice(null);
+    try {
+      const payload = exportBackupJson();
+      const jsonString = JSON.stringify(payload, null, 2);
+      const blob = new Blob([jsonString], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `nihongo-master-backup-${getTodayDateStr()}.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      URL.revokeObjectURL(url);
+      setBackupNotice({
+        type: 'success',
+        text: 'File backup JSON berhasil diunduh ke perangkat Anda.',
+      });
+    } catch (err) {
+      setBackupNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Gagal membuat file backup JSON.',
+      });
     }
   };
 
-  if (!firebaseUser) {
-    return (
-      <div className="bg-white border border-[#E5E5E0] rounded-2xl p-8 max-w-2xl">
-        <p className="text-xs font-medium text-[#C82333] mb-2">Dashboard Personal</p>
-        <h2 className="text-2xl font-bold text-[#171A21]">
-          Masuk untuk melacak progres belajar Anda
-        </h2>
-        <p className="mt-2 text-sm text-[#5A606D] leading-relaxed">
-          Anda tetap dapat menjelajahi kurikulum, tabel Hiragana &amp; Katakana, kamus kosakata,
-          dan materi bacaan sebagai tamu. Masuk dengan Google untuk menyimpan penyelesaian bab,
-          jadwal SM-2 flashcard, streak harian, XP, dan riwayat simulasi JLPT.
-        </p>
-        <div className="mt-6 flex flex-wrap gap-3">
-          <button
-            type="button"
-            onClick={onRequireAuth}
-            className="px-5 py-2.5 rounded-xl bg-[#C82333] hover:bg-[#A91C2A] text-white text-sm font-semibold transition-colors cursor-pointer"
-          >
-            Masuk dengan Google
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('curriculum')}
-            className="px-5 py-2.5 rounded-xl border border-[#DCDCD5] hover:bg-[#F3F3EF] text-[#171A21] text-sm font-semibold transition-colors cursor-pointer"
-          >
-            Jelajahi Kurikulum
-          </button>
-        </div>
-      </div>
-    );
-  }
+  const handleSelectRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setBackupNotice(null);
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
 
-  if (loading) {
+    try {
+      const rawText = await file.text();
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        throw new Error('File yang dipilih bukan format JSON yang valid.');
+      }
+      const validated = validateBackupPayload(parsed);
+      setPendingRestore({
+        rawText,
+        preview: validated,
+        fileName: file.name,
+      });
+    } catch (err) {
+      setPendingRestore(null);
+      setBackupNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'File backup tidak dapat dibaca.',
+      });
+    }
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!pendingRestore) return;
+    setRestoring(true);
+    setBackupNotice(null);
+    try {
+      await restoreBackupJson(pendingRestore.rawText);
+      setPendingRestore(null);
+      setBackupNotice({
+        type: 'success',
+        text: 'Progres belajar dan pengaturan berhasil dipulihkan dari file backup JSON.',
+      });
+    } catch (err) {
+      setBackupNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Gagal memulihkan data backup.',
+      });
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  if (!ready || loadingCatalog) {
     return (
       <div className="space-y-6 animate-pulse">
         <div className="h-32 bg-white border border-[#E5E5E0] rounded-2xl" />
@@ -114,13 +267,13 @@ export function DashboardView({ onNavigate, onRequireAuth }: DashboardViewProps)
     );
   }
 
-  if (error || !data) {
+  if (catalogError) {
     return (
       <div className="p-6 bg-white border border-[#FECACA] rounded-2xl text-sm text-[#991B1B]">
-        <p>{error || 'Data dashboard tidak tersedia.'}</p>
+        <p>{catalogError}</p>
         <button
           type="button"
-          onClick={loadDashboard}
+          onClick={loadCatalog}
           className="mt-3 px-4 py-2 rounded-lg bg-[#171A21] text-white text-xs font-medium cursor-pointer"
         >
           Muat Ulang
@@ -129,28 +282,11 @@ export function DashboardView({ onNavigate, onRequireAuth }: DashboardViewProps)
     );
   }
 
-  const { profile, summary, todayActivity, nextRecommended, recentAttempts, activityHistory, achievements } =
-    data;
-
-  const xpIntoLevel = profile.xp % 200;
+  const xpIntoLevel = progress.stats.xp % 200;
   const xpProgressPercent = Math.min(100, Math.round((xpIntoLevel / 200) * 100));
-
-  // Build 28-day activity calendar
-  const activityByDate = new Map(activityHistory.map((a) => [a.activityDate, a]));
-  const last28Days = Array.from({ length: 28 }, (_, idx) => {
-    const d = new Date();
-    d.setDate(d.getDate() - (27 - idx));
-    const key = d.toISOString().slice(0, 10);
-    return {
-      date: key,
-      xp: activityByDate.get(key)?.xpEarned ?? 0,
-      minutes: activityByDate.get(key)?.minutesStudied ?? 0,
-    };
-  });
-
   const dailyGoalPercent = Math.min(
     100,
-    Math.round((todayActivity.minutesStudied / Math.max(1, profile.dailyGoalMinutes)) * 100)
+    Math.round((computed.todayActivity.minutesStudied / Math.max(1, settings.dailyGoalMinutes)) * 100)
   );
 
   return (
@@ -159,15 +295,18 @@ export function DashboardView({ onNavigate, onRequireAuth }: DashboardViewProps)
       <section className="bg-white border border-[#E5E5E0] rounded-2xl p-6 lg:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
         <div>
           <p className="text-xs text-[#5A606D] mb-1">
-            Level Pembelajar {profile.userLevel} · Target Saat Ini: {profile.currentLevelCode} ·{' '}
-            <span className="tabular-nums font-medium text-[#C82333]">{profile.xp} XP</span>
+            Level Pembelajar {progress.stats.userLevel} · Target Saat Ini:{' '}
+            {settings.currentLevelCode} ·{' '}
+            <span className="tabular-nums font-medium text-[#C82333]">
+              {progress.stats.xp} XP
+            </span>
           </p>
           <h1 className="text-2xl lg:text-3xl font-bold tracking-tight text-[#171A21]">
-            Selamat belajar kembali, {profile.fullName}
+            Selamat belajar, {settings.displayName}
           </h1>
           <div className="mt-3 max-w-md">
             <div className="flex justify-between text-xs text-[#5A606D] mb-1">
-              <span>Progres ke Level {profile.userLevel + 1}</span>
+              <span>Progres ke Level {progress.stats.userLevel + 1}</span>
               <span className="tabular-nums">{xpIntoLevel} / 200 XP</span>
             </div>
             <div className="h-2 bg-[#EFEFE9] rounded-full overflow-hidden">
@@ -181,10 +320,10 @@ export function DashboardView({ onNavigate, onRequireAuth }: DashboardViewProps)
 
         {/* Quick Actions */}
         <div className="flex flex-wrap items-center gap-2.5">
-          {nextRecommended && (
+          {computed.nextRecommended && (
             <button
               type="button"
-              onClick={() => onNavigate('curriculum', nextRecommended.slug)}
+              onClick={() => onNavigate('curriculum', computed.nextRecommended!.slug)}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#C82333] hover:bg-[#A91C2A] text-white text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
             >
               <span>Lanjutkan Belajar</span>
@@ -218,7 +357,7 @@ export function DashboardView({ onNavigate, onRequireAuth }: DashboardViewProps)
         </div>
       </section>
 
-      {/* Real Database Metrics Grid */}
+      {/* Real Local IndexedDB Metrics Grid */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-[#E5E5E0] rounded-2xl p-5">
           <div className="flex items-center justify-between text-xs text-[#5A606D] mb-2">
@@ -226,10 +365,10 @@ export function DashboardView({ onNavigate, onRequireAuth }: DashboardViewProps)
             <BookOpen className="w-4 h-4 text-[#C82333]" />
           </div>
           <p className="text-2xl font-bold text-[#171A21] tabular-nums">
-            {summary.overallPercent}%
+            {computed.overallPercent}%
           </p>
           <p className="text-xs text-[#6B7280] mt-1 tabular-nums">
-            {summary.completedLessonsCount} dari {summary.totalLessonsCount} bab selesai
+            {computed.completedLessonsCount} dari {computed.totalLessonsCount} bab selesai
           </p>
         </div>
 
@@ -239,11 +378,14 @@ export function DashboardView({ onNavigate, onRequireAuth }: DashboardViewProps)
             <Layers className="w-4 h-4 text-[#1F2D45]" />
           </div>
           <p className="text-2xl font-bold text-[#171A21] tabular-nums">
-            {summary.masteredVocabCount} <span className="text-sm font-normal text-[#6B7280]">kata</span> ·{' '}
-            {summary.studiedKanjiCount} <span className="text-sm font-normal text-[#6B7280]">kanji</span>
+            {computed.masteredVocabCount}{' '}
+            <span className="text-sm font-normal text-[#6B7280]">kata</span> ·{' '}
+            {computed.studiedKanjiCount}{' '}
+            <span className="text-sm font-normal text-[#6B7280]">kanji</span>
           </p>
           <p className="text-xs text-[#6B7280] mt-1 tabular-nums">
-            Dari {summary.totalVocabCount} kosakata &amp; {summary.totalKanjiCount} kanji aktif
+            Dari {computed.totalVocabCount} kosakata &amp; {computed.totalKanjiCount} kanji ·{' '}
+            {computed.favoritesCount} favorit
           </p>
         </div>
 
@@ -253,10 +395,10 @@ export function DashboardView({ onNavigate, onRequireAuth }: DashboardViewProps)
             <GraduationCap className="w-4 h-4 text-[#1F2D45]" />
           </div>
           <p className="text-2xl font-bold text-[#171A21] tabular-nums">
-            {summary.quizCount > 0 ? `${summary.avgQuizScore}%` : '—'}
+            {computed.quizCount > 0 ? `${computed.avgQuizScore}%` : '—'}
           </p>
           <p className="text-xs text-[#6B7280] mt-1 tabular-nums">
-            {summary.quizCount} sesi latihan &amp; ujian tersimpan
+            {computed.quizCount} sesi latihan &amp; ujian tersimpan
           </p>
         </div>
 
@@ -266,40 +408,44 @@ export function DashboardView({ onNavigate, onRequireAuth }: DashboardViewProps)
             <Flame className="w-4 h-4 text-[#C82333]" />
           </div>
           <p className="text-2xl font-bold text-[#171A21] tabular-nums">
-            {profile.streakDays} Hari
+            {progress.stats.streakDays} Hari
           </p>
           <p className="text-xs text-[#6B7280] mt-1 tabular-nums">
-            Hari ini: {todayActivity.xpEarned} XP · {todayActivity.cardsReviewed} kartu
+            Hari ini: {computed.todayActivity.xpEarned} XP · {computed.todayActivity.cardsReviewed}{' '}
+            kartu
           </p>
         </div>
       </section>
 
       {/* Main Two-Column Content */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left: Recommended Lesson + Activity Calendar */}
+        {/* Left: Recommended Lesson + Activity Calendar + Recent Quiz Attempts */}
         <div className="lg:col-span-7 space-y-6">
-          {nextRecommended && (
+          {computed.nextRecommended && (
             <div className="bg-white border border-[#E5E5E0] rounded-2xl p-6">
               <div className="flex items-center justify-between text-xs text-[#5A606D] mb-2">
                 <span>Rekomendasi Pelajaran Selanjutnya</span>
                 <span className="font-mono font-semibold text-[#C82333]">
-                  {nextRecommended.levelCode} · Bab {nextRecommended.chapterNumber}
+                  {computed.nextRecommended.levelCode} · Bab{' '}
+                  {computed.nextRecommended.chapterNumber}
                 </span>
               </div>
-              <h2 className="text-xl font-bold text-[#171A21]">{nextRecommended.title}</h2>
+              <h2 className="text-xl font-bold text-[#171A21]">
+                {computed.nextRecommended.title}
+              </h2>
               <p className="text-xs font-jp text-[#6B7280] mt-0.5">
-                {nextRecommended.japaneseTitle}
+                {computed.nextRecommended.japaneseTitle}
               </p>
               <p className="mt-3 text-sm text-[#5A606D] leading-relaxed">
-                {nextRecommended.summary}
+                {computed.nextRecommended.summary}
               </p>
               <div className="mt-5 flex items-center justify-between">
                 <span className="text-xs text-[#6B7280] tabular-nums">
-                  Hadiah penyelesaian: +{nextRecommended.xpReward} XP
+                  Hadiah penyelesaian: +{computed.nextRecommended.xpReward} XP
                 </span>
                 <button
                   type="button"
-                  onClick={() => onNavigate('curriculum', nextRecommended.slug)}
+                  onClick={() => onNavigate('curriculum', computed.nextRecommended!.slug)}
                   className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#171A21] hover:bg-[#2A2F3A] text-white text-xs font-semibold transition-colors cursor-pointer"
                 >
                   <span>Buka Bab Ini</span>
@@ -319,12 +465,13 @@ export function DashboardView({ onNavigate, onRequireAuth }: DashboardViewProps)
                 </p>
               </div>
               <span className="text-xs text-[#5A606D] tabular-nums">
-                Hari ini: {todayActivity.minutesStudied} / {profile.dailyGoalMinutes} menit
+                Hari ini: {computed.todayActivity.minutesStudied} / {settings.dailyGoalMinutes}{' '}
+                menit
               </span>
             </div>
 
             <div className="grid grid-cols-7 gap-2">
-              {last28Days.map((day) => {
+              {computed.last28Days.map((day) => {
                 const bg =
                   day.xp === 0
                     ? 'bg-[#F3F3EF] border-[#E5E5E0]'
@@ -360,16 +507,16 @@ export function DashboardView({ onNavigate, onRequireAuth }: DashboardViewProps)
                 Kerjakan Soal Baru
               </button>
             </div>
-            {recentAttempts.length === 0 ? (
+            {progress.quizAttempts.length === 0 ? (
               <p className="text-sm text-[#6B7280]">
                 Belum ada riwayat kuis. Mulailah dari bank soal atau simulasi JLPT untuk melihat
                 perkembangan skor Anda.
               </p>
             ) : (
               <div className="divide-y divide-[#EFEFE9]">
-                {recentAttempts.slice(0, 5).map((att) => (
+                {progress.quizAttempts.slice(0, 5).map((att, idx) => (
                   <div
-                    key={att.id}
+                    key={att.id ?? `${att.createdAt}-${idx}`}
                     className="py-3 flex items-center justify-between gap-4 text-sm"
                   >
                     <div>
@@ -402,7 +549,7 @@ export function DashboardView({ onNavigate, onRequireAuth }: DashboardViewProps)
           </div>
         </div>
 
-        {/* Right: Daily Goal Settings + Achievements */}
+        {/* Right: Daily Goal Settings + Backup/Restore JSON + Achievements */}
         <div className="lg:col-span-5 space-y-6">
           <div className="bg-white border border-[#E5E5E0] rounded-2xl p-6">
             <div className="flex items-center gap-2 mb-4">
@@ -424,6 +571,33 @@ export function DashboardView({ onNavigate, onRequireAuth }: DashboardViewProps)
             </div>
 
             <div className="space-y-4">
+              <form onSubmit={handleSaveDisplayName}>
+                <label className="block text-xs font-medium text-[#5A606D] mb-1.5">
+                  Nama Panggilan (Tersimpan di Browser)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={nameInput}
+                    maxLength={60}
+                    onChange={(e) => setNameInput(e.target.value)}
+                    placeholder="Contoh: Rina"
+                    className="flex-1 px-3 py-2 rounded-lg border border-[#E5E5E0] bg-[#FAFAF8] focus:bg-white focus:outline-none focus:border-[#1F2D45] text-xs font-medium text-[#171A21]"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3.5 py-2 rounded-lg bg-[#171A21] hover:bg-[#2A2F3A] text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Simpan
+                  </button>
+                </div>
+                {nameSavedNotice && (
+                  <p className="mt-1.5 text-[11px] text-[#059669] font-medium">
+                    Nama panggilan diperbarui.
+                  </p>
+                )}
+              </form>
+
               <div>
                 <label className="block text-xs font-medium text-[#5A606D] mb-2">
                   Level Fokus Saat Ini
@@ -433,10 +607,9 @@ export function DashboardView({ onNavigate, onRequireAuth }: DashboardViewProps)
                     <button
                       key={code}
                       type="button"
-                      disabled={savingGoal}
-                      onClick={() => handleUpdateSettings({ currentLevelCode: code })}
+                      onClick={() => updateSettings({ currentLevelCode: code })}
                       className={`py-2 rounded-lg text-xs font-mono font-semibold border transition-colors cursor-pointer ${
-                        profile.currentLevelCode === code
+                        settings.currentLevelCode === code
                           ? 'bg-[#171A21] text-white border-[#171A21]'
                           : 'bg-[#FAFAF8] text-[#5A606D] border-[#E5E5E0] hover:border-[#171A21]'
                       }`}
@@ -456,10 +629,9 @@ export function DashboardView({ onNavigate, onRequireAuth }: DashboardViewProps)
                     <button
                       key={mins}
                       type="button"
-                      disabled={savingGoal}
-                      onClick={() => handleUpdateSettings({ dailyGoalMinutes: mins })}
+                      onClick={() => updateSettings({ dailyGoalMinutes: mins })}
                       className={`py-2 rounded-lg text-xs font-semibold border tabular-nums transition-colors cursor-pointer ${
-                        profile.dailyGoalMinutes === mins
+                        settings.dailyGoalMinutes === mins
                           ? 'bg-[#C82333] text-white border-[#C82333]'
                           : 'bg-[#FAFAF8] text-[#5A606D] border-[#E5E5E0] hover:border-[#C82333]'
                       }`}
@@ -472,6 +644,107 @@ export function DashboardView({ onNavigate, onRequireAuth }: DashboardViewProps)
             </div>
           </div>
 
+          {/* Backup & Restore Progres JSON */}
+          <div className="bg-white border border-[#E5E5E0] rounded-2xl p-6 space-y-4">
+            <div className="flex items-center gap-2">
+              <HardDrive className="w-4 h-4 text-[#1F2D45]" />
+              <h2 className="text-base font-bold text-[#171A21]">
+                Backup &amp; Restore Progres (JSON)
+              </h2>
+            </div>
+            <p className="text-xs text-[#5A606D] leading-relaxed">
+              Seluruh progres bab, flashcard SM-2, kanji, favorit, riwayat kuis, streak, dan
+              pengaturan tersimpan otomatis di browser ini. Unduh cadangan JSON untuk menyimpan
+              atau memindahkan progres ke perangkat lain.
+            </p>
+
+            <div className="flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                onClick={handleDownloadBackup}
+                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#1F2D45] hover:bg-[#172235] text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Unduh Backup JSON</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#FAFAF8] hover:bg-[#EFEFE9] border border-[#DCDCD5] text-[#171A21] text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Pulihkan JSON</span>
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={handleSelectRestoreFile}
+                className="hidden"
+              />
+            </div>
+
+            {pendingRestore && (
+              <div className="p-4 rounded-xl bg-[#FAFAF8] border border-[#1F2D45]/30 space-y-3">
+                <div>
+                  <p className="text-xs font-bold text-[#171A21]">
+                    Konfirmasi Pemulihan: {pendingRestore.fileName}
+                  </p>
+                  <p className="text-[11px] text-[#5A606D] mt-0.5 tabular-nums">
+                    Diekspor:{' '}
+                    {new Date(pendingRestore.preview.exportedAt).toLocaleString('id-ID')} ·{' '}
+                    {pendingRestore.preview.progress.stats.xp} XP ·{' '}
+                    {
+                      pendingRestore.preview.progress.lessons.filter(
+                        (l) => l.status === 'completed'
+                      ).length
+                    }{' '}
+                    bab · {pendingRestore.preview.progress.vocabularies.length} kosakata ·{' '}
+                    {pendingRestore.preview.progress.kanji.length} kanji ·{' '}
+                    {pendingRestore.preview.progress.quizAttempts.length} kuis
+                  </p>
+                  <p className="text-[11px] text-[#92400E] mt-1">
+                    Data progres saat ini di browser ini akan digantikan dengan isi file backup.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={restoring}
+                    onClick={handleConfirmRestore}
+                    className="px-3.5 py-2 rounded-lg bg-[#C82333] hover:bg-[#A91C2A] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    {restoring ? 'Memulihkan...' : 'Terapkan Restore'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={restoring}
+                    onClick={() => setPendingRestore(null)}
+                    className="px-3.5 py-2 rounded-lg border border-[#DCDCD5] bg-white text-xs font-medium text-[#171A21] cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {backupNotice && (
+              <div
+                className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
+                  backupNotice.type === 'success'
+                    ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
+                    : 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+                }`}
+              >
+                {backupNotice.type === 'success' && (
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                )}
+                <span>{backupNotice.text}</span>
+              </div>
+            )}
+          </div>
+
           {/* Achievements */}
           <div className="bg-white border border-[#E5E5E0] rounded-2xl p-6">
             <div className="flex items-center gap-2 mb-4">
@@ -480,7 +753,7 @@ export function DashboardView({ onNavigate, onRequireAuth }: DashboardViewProps)
             </div>
 
             <div className="space-y-3">
-              {achievements.map((ach) => (
+              {computed.achievements.map((ach) => (
                 <div
                   key={ach.id}
                   className={`p-3.5 rounded-xl border ${

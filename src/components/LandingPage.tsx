@@ -12,10 +12,8 @@ import { speakJapanese } from '../lib/speech';
 import { apiRequest } from '../lib/api';
 
 interface LandingPageProps {
-  isAuthenticated: boolean;
   onStartLearning: () => void;
   onExploreCurriculum: () => void;
-  onOpenAuth: () => void;
 }
 
 const PREVIEW_CARDS = [
@@ -66,23 +64,21 @@ const FAQS = [
   },
   {
     q: 'Bagaimana sistem Flashcard Spaced Repetition (SM-2) bekerja?',
-    a: 'Setiap kali Anda menilai tingkat hafalan sebuah kosakata (Ulangi, Sulit, Baik, atau Sangat Hafal), algoritma SM-2 menghitung interval pengulangan berikutnya secara otomatis dan menyimpannya ke database akun Anda.',
+    a: 'Setiap kali Anda menilai tingkat hafalan sebuah kosakata (Belum Hafal, Sulit, Baik, atau Sudah Hafal), algoritma SM-2 menghitung interval pengulangan berikutnya secara otomatis dan menyimpannya secara lokal di browser Anda.',
   },
   {
     q: 'Apakah skor simulasi JLPT di sini merupakan sertifikat resmi JLPT?',
     a: 'Tidak. Simulasi JLPT di NIHONGO MASTER adalah sarana latihan terukur berwaktu dengan pembahasan lengkap untuk membantu persiapan Anda sebelum mengikuti ujian resmi JLPT yang diselenggarakan Japan Foundation.',
   },
   {
-    q: 'Apakah progres belajar saya hilang jika saya keluar atau berganti perangkat?',
-    a: 'Tidak. Setelah Anda masuk menggunakan akun Google, seluruh penyelesaian bab, penguasaan kosakata, kanji, riwayat kuis, dan XP tersimpan langsung di database PostgreSQL.',
+    q: 'Apakah saya perlu membuat akun dan apakah progres saya tetap tersimpan?',
+    a: 'Tidak perlu login atau registrasi. Seluruh progres bab, flashcard SM-2, kanji, favorit, riwayat kuis, streak, dan XP tersimpan otomatis di browser Anda (IndexedDB). Anda juga dapat mengunduh file Backup JSON kapan saja untuk memindahkan atau memulihkan progres di perangkat lain.',
   },
 ];
 
 export function LandingPage({
-  isAuthenticated,
   onStartLearning,
   onExploreCurriculum,
-  onOpenAuth,
 }: LandingPageProps) {
   const [stats, setStats] = useState<PublicStats | null>(null);
   const [levels, setLevels] = useState<CurriculumLevel[]>([]);
@@ -145,10 +141,10 @@ export function LandingPage({
           <div className="flex items-center shrink-0">
             <button
               type="button"
-              onClick={isAuthenticated ? onStartLearning : onOpenAuth}
+              onClick={onStartLearning}
               className="px-4 py-2 rounded-lg bg-[#C82333] hover:bg-[#A91C2A] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              {isAuthenticated ? 'Buka Dashboard' : 'Mulai Gratis'}
+              Mulai Belajar
             </button>
           </div>
         </div>
@@ -172,7 +168,7 @@ export function LandingPage({
             <div className="mt-8 flex flex-wrap items-center gap-3.5">
               <button
                 type="button"
-                onClick={isAuthenticated ? onStartLearning : onOpenAuth}
+                onClick={onStartLearning}
                 className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-[#C82333] hover:bg-[#A91C2A] text-white text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
               >
                 <span>Mulai Belajar Gratis</span>
@@ -188,11 +184,11 @@ export function LandingPage({
             </div>
 
             <div className="mt-7 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[#5A606D]">
-              <span>Materi orisinal berbahasa Indonesia</span>
+              <span>Langsung belajar tanpa login</span>
               <span aria-hidden="true">·</span>
               <span>Furigana, Romaji &amp; Audio Pelafalan</span>
               <span aria-hidden="true">·</span>
-              <span>Progres tersimpan di akun Anda</span>
+              <span>Progres tersimpan otomatis + Backup JSON</span>
             </div>
           </div>
 
@@ -294,7 +290,7 @@ export function LandingPage({
         <div className="max-w-2xl mb-12">
           <p className="text-sm font-medium text-[#C82333] mb-2">Coba Langsung Sekarang</p>
           <h2 className="text-3xl font-bold tracking-tight text-[#171A21]">
-            Rasakan pengalaman belajar interaktif sebelum membuat akun.
+            Rasakan pengalaman belajar interaktif langsung di halaman ini.
           </h2>
         </div>
 
@@ -504,8 +500,8 @@ export function LandingPage({
                 },
                 {
                   num: '06.',
-                  title: 'Dashboard Progres & Gamifikasi Terukur',
-                  desc: 'Pantau streak harian, kalender aktivitas 28 hari, perolehan XP yang divalidasi server, dan pencapaian belajar nyata.',
+                  title: 'Dashboard Progres Lokal & Backup JSON',
+                  desc: 'Pantau streak harian, kalender aktivitas 28 hari, perolehan XP, dan pencapaian belajar otomatis di browser Anda lengkap dengan ekspor/impor JSON.',
                 },
               ].map((feat) => (
                 <div key={feat.num} className="pb-5 border-b border-[#E5E5E0] last:border-b-0 last:pb-0">
@@ -540,7 +536,8 @@ export function LandingPage({
             <p className="mt-4 text-sm text-[#5A606D] leading-relaxed">
               Setiap materi di NIHONGO MASTER disusun secara orisinal dengan membandingkan logika
               kalimat Indonesia dan Jepang, menyoroti kesalahan paling umum pembelajar pemula,
-              dan menyimpan riwayat belajar Anda di database relasional.
+              dan menyimpan riwayat belajar Anda secara otomatis di perangkat dengan dukungan
+              backup JSON.
             </p>
             <p className="mt-4 text-xs text-[#6B7280] leading-relaxed">
               Catatan transparansi: Kami tidak menampilkan testimoni fiktif. Ulasan pembelajar
@@ -635,10 +632,10 @@ export function LandingPage({
           </div>
           <button
             type="button"
-            onClick={isAuthenticated ? onStartLearning : onOpenAuth}
+            onClick={onStartLearning}
             className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-[#C82333] hover:bg-[#A91C2A] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <span>{isAuthenticated ? 'Masuk ke Dashboard' : 'Daftar & Mulai Belajar'}</span>
+            <span>Mulai Belajar Sekarang</span>
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>

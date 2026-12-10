@@ -3,14 +3,10 @@ import { Search, Star, Volume2 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { speakJapanese } from '../lib/speech';
 import { GrammarItem } from '../types/app';
-import { useAuth } from '../context/AuthContext';
+import { useProgress } from '../context/ProgressContext';
 
-interface GrammarViewProps {
-  onRequireAuth: () => void;
-}
-
-export function GrammarView({ onRequireAuth }: GrammarViewProps) {
-  const { firebaseUser } = useAuth();
+export function GrammarView() {
+  const { progress, toggleFavorite } = useProgress();
   const [patterns, setPatterns] = useState<GrammarItem[]>([]);
   const [levelFilter, setLevelFilter] = useState('ALL');
   const [search, setSearch] = useState('');
@@ -30,10 +26,20 @@ export function GrammarView({ onRequireAuth }: GrammarViewProps) {
 
   useEffect(() => {
     loadGrammar();
-  }, [loadGrammar, firebaseUser]);
+  }, [loadGrammar]);
+
+  const enrichedPatterns = useMemo(() => {
+    const favIds = new Set(
+      progress.favorites.filter((f) => f.itemType === 'grammar').map((f) => f.itemId)
+    );
+    return patterns.map((g) => ({
+      ...g,
+      isFavorite: favIds.has(g.id),
+    }));
+  }, [patterns, progress.favorites]);
 
   const filtered = useMemo(() => {
-    return patterns.filter((g) => {
+    return enrichedPatterns.filter((g) => {
       if (levelFilter !== 'ALL' && g.levelCode !== levelFilter) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
@@ -46,21 +52,14 @@ export function GrammarView({ onRequireAuth }: GrammarViewProps) {
       }
       return true;
     });
-  }, [patterns, levelFilter, search]);
+  }, [enrichedPatterns, levelFilter, search]);
 
   const handleToggleFav = async (id: number) => {
-    if (!firebaseUser) {
-      onRequireAuth();
-      return;
+    try {
+      await toggleFavorite('grammar', id);
+    } catch (err) {
+      console.error(err);
     }
-    const res = await apiRequest<{ isFavorite: boolean }>('/api/favorites/toggle', {
-      method: 'POST',
-      body: { itemType: 'grammar', itemId: id },
-      requireToken: true,
-    });
-    setPatterns((prev) =>
-      prev.map((g) => (g.id === id ? { ...g, isFavorite: res.isFavorite } : g))
-    );
   };
 
   return (
