@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   BookOpen,
   FileText,
@@ -42,22 +42,96 @@ const NAV_ITEMS: Array<{
   { id: 'sensei', label: 'AI Japanese Sensei', icon: Sparkles },
 ];
 
+const TAB_TO_PATH: Record<WorkspaceTab, string> = {
+  dashboard: '/dashboard',
+  curriculum: '/kurikulum',
+  kana: '/kana',
+  vocabulary: '/kosakata',
+  kanji: '/kanji',
+  grammar: '/grammar',
+  practice: '/latihan',
+  skills: '/skills',
+  sensei: '/sensei',
+};
+
+function parseRouteFromPathname(pathname: string): {
+  surface: 'landing' | 'workspace';
+  tab: WorkspaceTab;
+} {
+  const clean = pathname.replace(/\/+$/, '').toLowerCase() || '/';
+  if (clean === '/' || clean === '/index.html') {
+    return { surface: 'landing', tab: 'dashboard' };
+  }
+  const map: Record<string, WorkspaceTab> = {
+    '/dashboard': 'dashboard',
+    '/kurikulum': 'curriculum',
+    '/curriculum': 'curriculum',
+    '/kana': 'kana',
+    '/kosakata': 'vocabulary',
+    '/vocabulary': 'vocabulary',
+    '/kanji': 'kanji',
+    '/grammar': 'grammar',
+    '/latihan': 'practice',
+    '/practice': 'practice',
+    '/jlpt': 'practice',
+    '/skills': 'skills',
+    '/sensei': 'sensei',
+    '/ai-sensei': 'sensei',
+  };
+  const matched = map[clean];
+  if (matched) {
+    return { surface: 'workspace', tab: matched };
+  }
+  return { surface: 'landing', tab: 'dashboard' };
+}
+
 function NihongoMasterShell() {
   const { ready, settings, progress } = useProgress();
-  const [surface, setSurface] = useState<'landing' | 'workspace'>('landing');
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('dashboard');
+  const initialRoute =
+    typeof window !== 'undefined'
+      ? parseRouteFromPathname(window.location.pathname)
+      : { surface: 'landing' as const, tab: 'dashboard' as WorkspaceTab };
+  const [surface, setSurface] = useState<'landing' | 'workspace'>(initialRoute.surface);
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(initialRoute.tab);
   const [pendingLessonSlug, setPendingLessonSlug] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  const navigateWorkspace = (tab: WorkspaceTab, lessonSlug?: string) => {
-    setActiveTab(tab);
-    if (lessonSlug) {
-      setPendingLessonSlug(lessonSlug);
+  const pushPath = useCallback((nextPath: string) => {
+    if (typeof window !== 'undefined' && window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
     }
-    setSurface('workspace');
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const parsed = parseRouteFromPathname(window.location.pathname);
+      setSurface(parsed.surface);
+      setActiveTab(parsed.tab);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const goLanding = useCallback(() => {
+    setSurface('landing');
     setMobileNavOpen(false);
+    pushPath('/');
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
+  }, [pushPath]);
+
+  const navigateWorkspace = useCallback(
+    (tab: WorkspaceTab, lessonSlug?: string) => {
+      setActiveTab(tab);
+      if (lessonSlug) {
+        setPendingLessonSlug(lessonSlug);
+      }
+      setSurface('workspace');
+      setMobileNavOpen(false);
+      pushPath(TAB_TO_PATH[tab]);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [pushPath]
+  );
 
   if (surface === 'landing') {
     return (
@@ -75,7 +149,7 @@ function NihongoMasterShell() {
         <div className="h-16 px-6 flex items-center justify-between border-b border-[#EFEFE9]">
           <button
             type="button"
-            onClick={() => setSurface('landing')}
+            onClick={goLanding}
             className="text-base font-bold tracking-tight text-[#171A21] whitespace-nowrap cursor-pointer"
           >
             NIHONGO MASTER
@@ -130,7 +204,7 @@ function NihongoMasterShell() {
               </button>
               <button
                 type="button"
-                onClick={() => setSurface('landing')}
+                onClick={goLanding}
                 className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg border border-[#E5E5E0] text-xs text-[#5A606D] hover:text-[#171A21] cursor-pointer"
               >
                 <Home className="w-3.5 h-3.5" />
@@ -201,10 +275,7 @@ function NihongoMasterShell() {
               </nav>
               <button
                 type="button"
-                onClick={() => {
-                  setMobileNavOpen(false);
-                  setSurface('landing');
-                }}
+                onClick={goLanding}
                 className="mt-2 py-2.5 rounded-xl border border-[#E5E5E0] text-xs font-semibold text-[#171A21]"
               >
                 Kembali ke Beranda
